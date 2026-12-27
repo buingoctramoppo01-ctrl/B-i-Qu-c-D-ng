@@ -1,0 +1,934 @@
+local function popup(text) -- on-screen notification, used only for the boss level notice
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", { Title = "LTTB HUB", Text = text, Duration = 8 })
+    end)
+    print("[LTTB]", text)
+end
+local function notify(text) print("[LTTB]", text) end -- console only
+notify("Script started")
+
+local function main()
+-- Blox Fruits auto farm, Sea 1 (level 1-700). Delta build: touch menu with Auto Farm Level.
+-- NOT tested in game. Every game name in CFG.Game and in the farm code is from memory: verify on your build.
+
+local CFG = {
+    Weapon = "Melee",      -- Tool.ToolTip: "Melee", "Sword", "Blox Fruit"
+    Speed = 170,           -- studs/s
+    Height = 15,           -- as redz
+    Bring = true,          -- pull mobs together; ones that take no damage are put back
+    MaxBring = 2,          -- never gather or hit more than this many mobs
+    BringRadius = 320,     -- as redz
+    AttackReach = 15,      -- start hitting this far beyond Height, uncalibrated
+    FastAttack = true,     -- remote hits; names and arguments unverified on this build
+    HitRange = 60,         -- studs around the target included in one hit, uncalibrated
+    MaxLevel = 700,
+    -- starter mob each team must NOT farm ("Trainee" is from memory)
+    SkipByTeam = { Pirates = "Trainee", Marines = "Bandit" },
+    AutoTeam = "Marines",  -- only used when no team is chosen yet
+    AttackDelay = 0.0001,  -- as redz
+    FastAttackSpeed = 300, -- redz slider 50..300 (200 = redz default, 1 hit per round; 300 = max, 3 hits)
+    OrbitRadius = 14,      -- circle flown around a boss
+    DodgeRadius = 32,      -- distance and height used while dodging, uncalibrated
+    DodgeTime = 1.2,       -- seconds spent away from the boss
+    -- coordinates from the redz file (CFrameQuest / CFrameMon), Pirate Village
+    QuestPos = { BuggyQuest1 = Vector3.new(-1141.07483, 4.10001802, 3831.5498) },
+    FarmSpot = {
+        Pirate = Vector3.new(-1103.513427734375, 13.752052307128906, 3896.091064453125),
+        Brute = Vector3.new(-1140.083740234375, 14.809885025024414, 4322.92138671875),
+    },
+    -- Far areas (Upper Skylands, Underwater City) need a teleport entrance. UNSET on purpose.
+    -- [GroupName] = Vector3 argument of CommF_("requestEntrance", v), captured with a remote spy.
+    Entrances = {},
+    Game = { PlaceId = 2753915549, Remote = "CommF_", QuestModule = "Quests", GuideModule = "GuideModule" },
+}
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local Run = game:GetService("RunService")
+local VU = game:GetService("VirtualUser")
+local LP = Players.LocalPlayer
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local env = (getgenv and getgenv()) or _G
+if env.BF_Unload then env.BF_Unload() end
+
+local alive, enabled = true, false
+local conns = {}
+
+local status -- on-screen label, mobile has no handy console
+local titleBar
+local function show(msg)
+    if status then status.Text = msg end
+    if titleBar then titleBar.Text = "LTTB | " .. msg end
+end
+local lastLog
+local function log(...)
+    local t = {}
+    for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end
+    local msg = table.concat(t, " ")
+    if msg == lastLog then return end
+    lastLog = msg
+    print("[BF]", msg) show(msg)
+end
+local function need(v, what) if not v then error("[BF] missing: " .. what, 0) end return v end
+
+if game.PlaceId ~= CFG.Game.PlaceId then
+    warn("[BF] PlaceId " .. game.PlaceId .. " differs from expected Sea 1 id; continuing, verify")
+end
+
+---------------------------------------------------------------- GUI
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn = "BF_Farm", false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling -- the open list must cover the card below
+if not pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end) then
+    gui.Parent = LP:WaitForChild("PlayerGui")
+end
+local UIS = game:GetService("UserInputService")
+local BG, CARD, ACCENT = Color3.fromRGB(32, 32, 34), Color3.fromRGB(48, 48, 52), Color3.fromRGB(96, 190, 255)
+local function make(class, parent, pos, size, props)
+    local o = Instance.new(class)
+    o.Position, o.Size, o.BorderSizePixel, o.BackgroundColor3 = pos, size, 0, CARD
+    if class == "TextLabel" or class == "TextButton" then
+        o.Text, o.TextColor3, o.TextSize, o.Font = "", Color3.new(1, 1, 1), 13, Enum.Font.GothamMedium
+        o.TextXAlignment = Enum.TextXAlignment.Left
+    end
+    for k, v in pairs(props or {}) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local function round(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r or 6) return o end
+local U, O = UDim2.new, UDim2.fromOffset
+local NORMAL, BIG = O(440, 310), O(540, 360)
+
+local win = round(make("Frame", gui, U(0.5, -253, 0.5, -174), NORMAL,
+    { BackgroundColor3 = BG, BackgroundTransparency = 0.08, ClipsDescendants = true }), 10)
+Instance.new("UIScale", win).Scale = 1.15
+local bar = make("TextLabel", win, O(14, 0), U(1, -120, 0, 36), { Text = "LTTB HUB", BackgroundTransparency = 1, Active = true })
+bar.TextTruncate = Enum.TextTruncate.AtEnd
+titleBar = bar
+local function barButton(offset, text)
+    return make("TextButton", win, U(1, offset, 0, 3), O(32, 30),
+        { Text = text, BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Center, TextSize = 16 })
+end
+local minBtn, maxBtn, closeBtn = barButton(-104, "-"), barButton(-70, "□"), barButton(-36, "X")
+make("Frame", win, O(0, 36), U(1, 0, 0, 1))
+
+local tab = round(make("TextLabel", win, O(8, 46), O(120, 32), { Text = "    Main Farm" }))
+round(make("Frame", tab, O(0, 8), O(3, 16), { BackgroundColor3 = ACCENT }), 2)
+
+local page = make("Frame", win, O(140, 42), U(1, -148, 1, -50), { BackgroundTransparency = 1 })
+local card = round(make("Frame", page, O(0, 74), U(1, 0, 0, 60))) -- below the weapon list header
+make("TextLabel", card, O(12, 10), U(1, -80, 0, 20), { Text = "Auto Farm Level", BackgroundTransparency = 1 })
+make("TextLabel", card, O(12, 30), U(1, -80, 0, 20), { Text = "Level 1-700", TextColor3 = Color3.fromRGB(160, 160, 165), TextSize = 11, BackgroundTransparency = 1 })
+local toggle = round(make("TextButton", card, U(1, -56, 0.5, -11), O(44, 22), { BackgroundColor3 = Color3.fromRGB(90, 90, 95) }), 11)
+local knob = round(make("Frame", toggle, O(2, 2), O(18, 18), { BackgroundColor3 = Color3.new(1, 1, 1) }), 9)
+
+-- BEGIN weapon card
+-- "Gun" and "Blox Fruit" ToolTip values are from memory: verify by equipping on your build.
+make("TextLabel", page, O(0, 4), U(1, 0, 0, 20), { Text = "Setting Farm", Font = Enum.Font.GothamBold, TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Center, BackgroundTransparency = 1 })
+make("Frame", page, O(0, 28), U(1, 0, 0, 2), { BackgroundColor3 = Color3.fromRGB(220, 165, 70) })
+local WEAPONS = { "Melee", "Sword", "Gun", "Blox Fruit" }
+local dropHead = round(make("TextButton", page, O(0, 36), U(1, 0, 0, 30), { AutoButtonColor = false }))
+local dropText = make("TextLabel", dropHead, O(12, 0), U(1, -44, 1, 0), { BackgroundTransparency = 1, Font = Enum.Font.GothamBold })
+local arrow = make("TextLabel", dropHead, U(1, -30, 0, 5), O(20, 20), { Text = ">", TextSize = 18, Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Center, BackgroundTransparency = 1 })
+local dropList = round(make("Frame", page, O(0, 68), U(1, 0, 0, #WEAPONS * 22), { Visible = false, ZIndex = 2, Active = true }))
+local weaponBtns = {}
+local function setOpen(open)
+    dropList.Visible = open
+    arrow.Rotation = open and 90 or 0
+end
+local function selectWeapon(choice)
+    CFG.Weapon = choice
+    dropText.Text = "Select Weapon: " .. choice
+    for id, btn in pairs(weaponBtns) do
+        btn.TextColor3 = (id == choice) and ACCENT or Color3.new(1, 1, 1)
+    end
+    setOpen(false)
+end
+for i, id in ipairs(WEAPONS) do
+    local btn = make("TextButton", dropList, O(12, (i - 1) * 22), U(1, -24, 0, 22),
+        { Text = id, Font = Enum.Font.GothamBold, BackgroundTransparency = 1, ZIndex = 3 })
+    weaponBtns[id] = btn
+    btn.Activated:Connect(function() selectWeapon(id) end)
+end
+dropHead.Activated:Connect(function() setOpen(not dropList.Visible) end)
+selectWeapon(CFG.Weapon)
+-- END weapon card
+
+status = make("TextLabel", page, O(0, 142), U(1, 0, 0, 60), { Text = "Starting...", TextWrapped = true, TextSize = 12, BackgroundTransparency = 1 })
+
+---------------------------------------------------------------- TEAM
+local team
+local function currentTeam()
+    local t = LP.Team
+    if t and (t.Name == "Pirates" or t.Name == "Marines") then return t.Name end
+end
+local commF
+local function invoke(...)
+    local ok, result = pcall(commF.InvokeServer, commF, ...)
+    if not ok then log("remote error:", result) end
+    return ok, result
+end
+local function ensureTeam()
+    local remotes = need(RS:WaitForChild("Remotes", 30), "Remotes")
+    commF = need(remotes:WaitForChild(CFG.Game.Remote, 30), CFG.Game.Remote)
+    local graceEnd = os.clock() + 2
+    while alive and not currentTeam() and os.clock() < graceEnd do task.wait(0.1) end
+    for _ = 1, 10 do
+        if not alive or currentTeam() then break end
+        invoke("SetTeam", CFG.AutoTeam)
+        task.wait(1)
+    end
+    return currentTeam()
+end
+
+---------------------------------------------------------------- CHARACTER
+local function parts(model)
+    local hum = model and model:FindFirstChildOfClass("Humanoid")
+    local root = model and model:FindFirstChild("HumanoidRootPart")
+    if hum and root and hum.Health > 0 then return hum, root end
+end
+local goal, face -- where the Heartbeat mover takes the character
+local function upright(pos, look)
+    local flat = Vector3.new(look.X, 0, look.Z)
+    flat = flat.Magnitude > 0.01 and flat.Unit or Vector3.new(0, 0, -1)
+    return CFrame.lookAt(pos, pos + flat)
+end
+
+---------------------------------------------------------------- BRING
+-- At most CFG.MaxBring mobs are held. A dead one is replaced by exactly one new mob.
+-- Only held mobs are ever hit. Moving them is done as in the redz file.
+local function bareName(name) return (name:gsub("%s*%[.*$", "")) end
+local Bring = {}
+do
+    local STUCK = 8   -- a held mob that loses no health this long while attacked is put back
+    local RETRY = 20  -- seconds before such a mob may be picked again
+    local slots = {}  -- array of held mobs, oldest first
+    local spot = nil
+    local skipped = setmetatable({}, { __mode = "k" })
+
+    local function release(entry)
+        local root, hum = entry.root, entry.hum
+        if entry.moved and root.Parent and hum.Parent then
+            root.Size, root.Transparency, root.CanCollide = entry.size, entry.transparency, entry.collide
+            hum.WalkSpeed, hum.JumpPower = entry.speed, entry.jump
+            if hum.Health > 0 then root.CFrame = entry.home end
+        end
+    end
+
+    function Bring.reset()
+        for _, entry in ipairs(slots) do release(entry) end
+        table.clear(slots)
+        spot = nil
+    end
+
+    local function prune(name)
+        for i = #slots, 1, -1 do
+            local mob = slots[i].mob
+            if not (mob.Parent and parts(mob) and bareName(mob.Name) == name) then
+                release(slots[i])
+                table.remove(slots, i)
+            end
+        end
+    end
+
+    local function nearest(name, from, radius)
+        local folder = workspace:FindFirstChild("Enemies")
+        local best, bestDist
+        for _, mob in ipairs(folder and folder:GetChildren() or {}) do
+            local hum, root = parts(mob)
+            local held = false
+            for _, entry in ipairs(slots) do held = held or entry.mob == mob end
+            if hum and not held and bareName(mob.Name) == name and os.clock() >= (skipped[mob] or 0) then
+                local dist = (root.Position - from).Magnitude
+                if dist <= radius and (not best or dist < bestDist) then best, bestDist = mob, dist end
+            end
+        end
+        return best
+    end
+
+    -- fill the free slots; returns the gather CFrame and the first held mob
+    function Bring.step(name, fixed, from)
+        prune(name)
+        if fixed then
+            spot = CFrame.new(fixed)
+        elseif #slots == 0 then
+            local first = nearest(name, spot and spot.Position or from, spot and CFG.BringRadius or math.huge)
+                or nearest(name, from, math.huge)
+            local _, root = parts(first)
+            spot = root and root.CFrame or nil
+        end
+        if not spot then return nil, nil end
+        while #slots < CFG.MaxBring do
+            local mob = nearest(name, spot.Position, CFG.BringRadius)
+            if not mob then break end
+            local hum, root = parts(mob)
+            slots[#slots + 1] = { mob = mob, hum = hum, root = root, home = root.CFrame, size = root.Size,
+                transparency = root.Transparency, collide = root.CanCollide, speed = hum.WalkSpeed,
+                jump = hum.JumpPower, hp = hum.Health, since = os.clock(), seen = 0 }
+        end
+        return spot, slots[1] and slots[1].mob
+    end
+
+    function Bring.targets()
+        local list = {}
+        for _, entry in ipairs(slots) do list[#list + 1] = entry.mob end
+        return list
+    end
+
+    -- call only while attacking: drops held mobs that take no damage
+    function Bring.checkStuck()
+        local now = os.clock()
+        for i = #slots, 1, -1 do
+            local entry = slots[i]
+            if entry.hum.Health < entry.hp or now - entry.seen > 1 then
+                entry.hp, entry.since = entry.hum.Health, now
+            elseif now - entry.since > STUCK then
+                skipped[entry.mob] = now + RETRY
+                release(entry)
+                table.remove(slots, i)
+            end
+            entry.seen = now
+        end
+    end
+
+    function Bring.hold()
+        if not (spot and CFG.Bring) then return end
+        if sethiddenproperty then pcall(sethiddenproperty, LP, "SimulationRadius", math.huge) end
+        for _, entry in ipairs(slots) do
+            local hum, root = parts(entry.mob)
+            if hum then
+                entry.moved = true
+                root.CFrame = spot
+                root.Anchored = false
+                root.Size = Vector3.new(60, 60, 60)
+                root.Transparency = 1
+                root.CanCollide = false
+                local head = entry.mob:FindFirstChild("Head")
+                if head then head.CanCollide = false end
+                hum.JumpPower, hum.WalkSpeed = 0, 0
+                hum:ChangeState(11)
+                hum:ChangeState(14)
+                local animator = hum:FindFirstChild("Animator")
+                if animator then animator:Destroy() end
+                root.AssemblyLinearVelocity = Vector3.zero
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------- QUESTS
+local Quests, Guide
+local function loadData()
+    Quests = require(need(RS:FindFirstChild(CFG.Game.QuestModule), CFG.Game.QuestModule))
+    Guide = require(need(RS:FindFirstChild(CFG.Game.GuideModule), CFG.Game.GuideModule))
+    need(Guide.Data and Guide.Data.NPCList, "GuideModule.Data.NPCList")
+end
+
+local function pickQuest(level)
+    local best
+    for group, list in pairs(Quests) do
+        for index, q in pairs(list) do
+            if type(q) == "table" and type(q.LevelReq) == "number" and type(q.Task) == "table"
+                and q.LevelReq <= level and group ~= "CitizenQuest" then
+                local mob, count = next(q.Task)
+                if mob and count > 1 and mob ~= CFG.SkipByTeam[team]
+                    and (not best or q.LevelReq > best.level) then
+                    best = { group = group, index = index, level = q.LevelReq, mob = mob, count = count, team = team }
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Boss models may sit in ReplicatedStorage while far away (from memory, verify).
+local bossSeen, bossBlocked = {}, {}
+local function bossModel(name)
+    local enemies = workspace:FindFirstChild("Enemies")
+    for _, folder in ipairs({ enemies or RS, RS }) do
+        for _, m in ipairs(folder:GetChildren()) do
+            if m:IsA("Model") and bareName(m.Name) == name then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 and m:FindFirstChild("HumanoidRootPart") then return m end
+            end
+        end
+    end
+end
+local bossScan = {} -- last time each boss was searched for
+local function bossAlive(name)
+    local now = os.clock()
+    if now - (bossScan[name] or -10) >= 0.5 then
+        bossScan[name] = now
+        if bossModel(name) then bossSeen[name] = now end
+    end
+    return now - (bossSeen[name] or -10) < 3 -- grace, so the kill is credited first
+end
+local bossTold = {} -- bosses already reported as above our level
+-- boss quest (kill count 1) of the island being farmed, only while that boss is up
+local function bossQuest(base, level)
+    for index, q in pairs(Quests[base.group] or {}) do
+        if type(q) == "table" and type(q.LevelReq) == "number" and type(q.Task) == "table" then
+            local mob, count = next(q.Task)
+            if mob and count == 1 and q.LevelReq > level then
+                if not bossTold[mob] and bossAlive(mob) then
+                    bossTold[mob] = true
+                    popup("Boss " .. mob .. " cần cấp " .. q.LevelReq .. ", bạn đang cấp " .. level)
+                end
+            elseif mob and count == 1 and os.clock() >= (bossBlocked[mob] or 0) and bossAlive(mob) then
+                return { group = base.group, index = index, level = q.LevelReq, mob = mob, count = 1, team = team, boss = true }
+            end
+        end
+    end
+end
+
+local function spawnPosition(mob)
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local spawns = origin and origin:FindFirstChild("EnemySpawns")
+    if not spawns then return end
+    for _, p in ipairs(spawns:GetChildren()) do
+        if bareName(p.Name) == mob and p:IsA("BasePart") then return p.Position end
+    end
+end
+
+local function giverPosition(quest)
+    if CFG.QuestPos[quest.group] then return CFG.QuestPos[quest.group] end
+    local near = spawnPosition(quest.mob)
+    if not near and quest.boss then
+        local m = bossModel(quest.mob)
+        near = m and m.HumanoidRootPart.Position
+    end
+    local best, bestDist
+    for npc, info in pairs(Guide.Data.NPCList) do
+        if type(info) == "table" and type(info.Levels) == "table" and table.find(info.Levels, quest.level) then
+            local pos
+            if typeof(npc) == "Instance" and npc:IsA("BasePart") then pos = npc.Position
+            elseif typeof(npc) == "Instance" and npc:IsA("Model") then pos = npc:GetPivot().Position
+            elseif typeof(info.Position) == "Vector3" then pos = info.Position end
+            if pos then
+                local dist = near and (pos - near).Magnitude or 0
+                if not best or dist < bestDist then best, bestDist = pos, dist end
+            end
+        end
+    end
+    return best
+end
+
+---------------------------------------------------------------- ATTACK
+local function equip()
+    local char = LP.Character
+    local hum = parts(char)
+    if not hum then return end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not (tool and tool.ToolTip == CFG.Weapon) then
+        tool = nil
+        for _, item in ipairs(LP.Backpack:GetChildren()) do
+            if item:IsA("Tool") and item.ToolTip == CFG.Weapon then tool = item break end
+        end
+        if not tool then log("No weapon of type", CFG.Weapon) return end
+        hum:EquipTool(tool)
+    end
+end
+
+-- Fast attack ported from the redz hub file (Melee and Sword): plain RegisterHit plus the obfuscated copy.
+local warnedNet, warnedSecure = false, false
+local secure = { remote = nil, id = nil } -- RemoteEvent that carries an "Id" attribute
+do
+    local function watch(child)
+        if child:IsA("RemoteEvent") and child:GetAttribute("Id") then
+            secure.remote, secure.id = child, child:GetAttribute("Id")
+        end
+    end
+    for _, folderName in ipairs({ "Util", "Common", "Remotes", "Assets", "FX" }) do
+        local folder = RS:FindFirstChild(folderName)
+        if folder then
+            for _, child in ipairs(folder:GetChildren()) do watch(child) end
+            conns[#conns + 1] = folder.ChildAdded:Connect(watch)
+        end
+    end
+end
+local rounds = 0
+local attackList = {} -- the only mobs that may be hit
+-- one redz hit: plain RegisterHit, then the secure copy (waits for the seed, as redz does)
+local function hitOne(net, registerAttack, registerHit, head, hits)
+    registerAttack:FireServer()
+    local session = tostring(LP.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
+    registerHit:FireServer(head, hits, {}, session)
+    local seed = net:FindFirstChild("seed")
+    if secure.remote and seed then
+        local key = math.floor(workspace:GetServerTimeNow() / 10 % 10) + 1
+        local name = string.gsub("RE/RegisterHit", ".", function(c)
+            return string.char(bit32.bxor(string.byte(c), key))
+        end)
+        local code = bit32.bxor(secure.id + 909090, seed:InvokeServer() * 2)
+        local remote = cloneref and cloneref(secure.remote) or secure.remote
+        remote:FireServer(name, code, head, hits)
+    elseif not warnedSecure then
+        warnedSecure = true
+        notify("Fast attack: Id remote or seed not found, sending plain hits only")
+    end
+end
+local function fastHit(times)
+    local char = LP.Character
+    local _, myRoot = parts(char)
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not (myRoot and tool) or (tool.ToolTip ~= "Melee" and tool.ToolTip ~= "Sword") then return end
+    local net = RS:FindFirstChild("Modules") and RS.Modules:FindFirstChild("Net")
+    local registerAttack = net and net:FindFirstChild("RE/RegisterAttack")
+    local registerHit = net and net:FindFirstChild("RE/RegisterHit")
+    if not (registerAttack and registerHit) then
+        if not warnedNet then warnedNet = true notify("Fast attack: Net remotes not found") end
+        return
+    end
+    require(net):RemoteEvent("RegisterHit", true)
+    for _ = 1, times do
+        local alive2 = {}
+        for _, mob in ipairs(attackList) do
+            local hum, root = parts(mob)
+            local head = hum and mob:FindFirstChild("Head")
+            if head and (root.Position - myRoot.Position).Magnitude <= CFG.HitRange then
+                alive2[#alive2 + 1] = { mob = mob, head = head }
+            end
+        end
+        if #alive2 == 0 then return end
+        rounds = rounds + 1
+        -- one hit list with every body part, as redz; the main head alternates
+        local hits = {}
+        for _, entry in ipairs(alive2) do
+            for _, p in ipairs(entry.mob:GetChildren()) do
+                if p:IsA("BasePart") then hits[#hits + 1] = { entry.mob, p } end
+            end
+        end
+        hitOne(net, registerAttack, registerHit, alive2[rounds % #alive2 + 1].head, hits)
+    end
+end
+
+---------------------------------------------------------------- FARM LOOP
+local hitTarget, hitUntil = nil, 0
+
+local function stopFarm()
+    goal, face, hitTarget = nil, nil, nil
+    table.clear(attackList)
+    Bring.reset()
+end
+
+-- The quest panel is found by its "(2/5)" progress text, not by a fixed GUI path.
+local questLabel, nextScan, lastSeen = nil, 0, 0
+local function isProgress(o)
+    if not (o.Parent and (o:IsA("TextLabel") or o:IsA("TextButton"))) then return false end
+    if not o.Text:match("%(%s*%d+%s*/%s*%d+%s*%)") then return false end
+    local node = o
+    while node and not node:IsA("LayerCollector") do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        node = node.Parent
+    end
+    return node ~= nil and node.Enabled
+end
+local function questActive()
+    if questLabel and isProgress(questLabel) then return true end
+    questLabel = nil
+    if os.clock() < nextScan then return false end
+    nextScan = os.clock() + 0.3
+    local playerGui = LP:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then return false end
+    for _, o in ipairs(playerGui:GetDescendants()) do
+        if o ~= status and isProgress(o) then questLabel = o return true end
+    end
+    return false
+end
+local function questTotal()
+    return questLabel and tonumber(questLabel.Text:match("%(%s*%d+%s*/%s*(%d+)%s*%)"))
+end
+
+-- BEGIN quest memory
+-- env.BF_Quest survives OFF/ON and re-executing, so a quest in progress is finished, even after a level up.
+local cachedLevel, cachedQuest
+local function chooseQuest(active, total, level)
+    local saved = env.BF_Quest
+    if saved and saved.team ~= team then saved = nil end
+    if level ~= cachedLevel or not cachedQuest then cachedLevel, cachedQuest = level, pickQuest(level) end
+    local picked = need(cachedQuest, "quest for level " .. level)
+    local left = false -- holding the boss quest of an island we have moved on from
+    if saved and saved.boss then
+        left = saved.group ~= picked.group
+        if not left and active and total == 1 and bossAlive(saved.mob) then return saved, true end
+        saved = nil -- boss dead, gone or left behind: back to level farming
+    end
+    -- only the boss of the island that fits the current level
+    local boss = bossQuest(picked, level)
+    if left then return boss or picked, false end
+    if boss then
+        if active and not saved and total == 1 then env.BF_Quest = boss return boss, true end
+        return boss, false -- drops the mob quest at once
+    end
+    if active and saved and saved.count == total then return saved, true end
+    -- nothing remembered: keep a quest already on screen if its kill count matches
+    if active and not saved and picked.count == total then
+        env.BF_Quest = picked
+        return picked, true
+    end
+    return picked, false
+end
+-- END quest memory
+
+-- BEGIN boss dodge
+local dodgeUntil, watched, lastHealth, toldWarning = 0, nil, 0, false
+local function startDodge(now)
+    if now > dodgeUntil + 1 then dodgeUntil = now + CFG.DodgeTime end -- always leaves time to attack
+end
+local function bossGoal(center, now, dodging)
+    local angle = now * 2.5
+    local radius = dodging and CFG.DodgeRadius or CFG.OrbitRadius
+    local height = dodging and CFG.DodgeRadius or CFG.Height
+    return center + Vector3.new(math.cos(angle) * radius, height, math.sin(angle) * radius)
+end
+-- END boss dodge
+-- early warning: a sign added to the boss (assumed, not confirmed). Backup: we just lost health.
+local function watchBoss(boss, hum)
+    if watched ~= boss then
+        watched, lastHealth = boss, hum.Health
+        conns[#conns + 1] = boss.DescendantAdded:Connect(function(o)
+            if not o:IsA("BillboardGui") then return end
+            startDodge(os.clock())
+            if not toldWarning then toldWarning = true notify("Né theo cảnh báo: " .. o.Name) end
+        end)
+    end
+    if hum.Health < lastHealth then startDodge(os.clock()) end
+    lastHealth = hum.Health
+end
+
+local cachedGiver, giverKey
+local function farmTick()
+    local hum, root = parts(LP.Character)
+    if not hum then stopFarm() return end
+    local level = LP.Data.Level.Value
+    if level >= CFG.MaxLevel then stopFarm() log("Max level reached") return end
+
+    local active = questActive()
+    if active then
+        lastSeen = os.clock()
+    elseif env.BF_Quest and os.clock() - lastSeen < 0.5 then
+        return -- panel may be hidden for a moment
+    end
+
+    local quest, holding = chooseQuest(active, questTotal(), level)
+    local key = quest.group .. ":" .. quest.index
+
+    if not holding then
+        hitTarget = nil
+        table.clear(attackList)
+        Bring.reset()
+        if active then env.BF_Quest = nil invoke("AbandonQuest") task.wait(0.5) return end
+        env.BF_Quest = nil
+        if giverKey ~= key then giverKey, cachedGiver = key, nil end
+        cachedGiver = cachedGiver or giverPosition(quest)
+        local giver = need(cachedGiver, "quest giver position for " .. quest.group)
+        local entrance = CFG.Entrances[quest.group]
+        if entrance and (root.Position - giver).Magnitude > 3000 then
+            invoke("requestEntrance", entrance)
+            task.wait(1)
+            return
+        end
+        goal, face = giver, root.CFrame.LookVector
+        log("Going to quest:", quest.mob)
+        if (root.Position - giver).Magnitude < 8 then
+            local ok, reply = invoke("StartQuest", quest.group, quest.index)
+            -- wait only until the quest panel shows up, 2 s at most
+            local started, limit = false, os.clock() + 2
+            repeat
+                task.wait(0.1)
+                nextScan = 0
+                started = questActive()
+            until started or not (alive and enabled) or os.clock() >= limit
+            if ok and started then
+                env.BF_Quest, lastSeen = quest, os.clock()
+            elseif enabled and quest.boss then
+                bossBlocked[quest.mob] = os.clock() + 60
+                log("boss quest refused:", quest.mob, tostring(reply))
+            elseif enabled then
+                error("quest not detected: " .. key .. " reply=" .. tostring(reply), 0)
+            end
+        end
+        return
+    end
+
+    local entrance, spawnPos = CFG.Entrances[quest.group], spawnPosition(quest.mob)
+    if entrance and spawnPos and (root.Position - spawnPos).Magnitude > 3000 then
+        invoke("requestEntrance", entrance)
+        task.wait(1)
+        return
+    end
+
+    local target, spot
+    if quest.boss then
+        Bring.reset()
+        target = bossModel(quest.mob)
+        local _, mobRoot = parts(target)
+        if mobRoot then spot = mobRoot.CFrame end
+    else
+        spot, target = Bring.step(quest.mob, CFG.FarmSpot[quest.mob], root.Position)
+    end
+    if not (target and spot) then
+        hitTarget = nil
+        table.clear(attackList)
+        local rest = (spot and spot.Position) or spawnPos
+        goal = rest and rest + Vector3.new(0, CFG.Height, 0) or goal or root.Position
+        face = root.CFrame.LookVector
+        log("Waiting for:", quest.mob)
+        return
+    end
+
+    goal, face = spot.Position + Vector3.new(0, CFG.Height, 0), spot.LookVector
+    if quest.boss then
+        watchBoss(target, hum)
+        goal = bossGoal(spot.Position, os.clock(), os.clock() < dodgeUntil)
+        face = spot.Position - goal
+    end
+    if (root.Position - spot.Position).Magnitude <= CFG.Height + CFG.AttackReach then
+        table.clear(attackList)
+        for i, mob in ipairs(quest.boss and { target } or Bring.targets()) do attackList[i] = mob end
+        if not quest.boss then Bring.checkStuck() end
+        hitTarget, hitUntil = target, os.clock() + 0.3
+        log("Farming:", quest.mob, "Lv", level)
+    end
+end
+
+-- BEGIN glide
+-- distance to move this frame: full speed far away, slowing down on arrival
+local function glide(dist, dt)
+    local eased = math.min(dist * math.min(1, 10 * dt), CFG.Speed * dt)
+    return math.max(eased, math.min(dist, 20 * dt))
+end
+-- END glide
+conns[#conns + 1] = Run.Heartbeat:Connect(function(dt)
+    if not (enabled and goal) then return end
+    local hum, root = parts(LP.Character)
+    if not hum then return end
+    local delta = goal - root.Position
+    local step = glide(delta.Magnitude, dt)
+    local pos = delta.Magnitude > 0.01 and root.Position + delta.Unit * step or goal
+    hum.PlatformStand, hum.Sit = false, false
+    local look = root.CFrame.LookVector
+    local want = face or look
+    if look:Dot(want) > -0.95 then want = look:Lerp(want, math.min(1, 10 * dt)) end
+    root.CFrame = upright(pos, want)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end)
+
+local bodyParts, bodyOwner, bodyTime = {}, nil, 0
+conns[#conns + 1] = Run.Stepped:Connect(function()
+    local char = LP.Character
+    if not (enabled and char) then return end
+    Bring.hold()
+    if char ~= bodyOwner or os.clock() - bodyTime > 1 then
+        bodyOwner, bodyTime = char, os.clock()
+        table.clear(bodyParts)
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then bodyParts[#bodyParts + 1] = p end
+        end
+    end
+    for _, p in ipairs(bodyParts) do p.CanCollide = false end
+end)
+
+task.spawn(function()
+    local failures, carry = 0, 0
+    while alive do
+        task.wait(CFG.AttackDelay)
+        if not CFG.FastAttack and enabled and hitTarget and os.clock() < hitUntil then
+            pcall(function()
+                equip()
+                VU:CaptureController()
+                VU:Button1Down(Vector2.new(1280, 672))
+                VU:Button1Up(Vector2.new(1280, 672))
+            end)
+            task.wait(0.2)
+        end
+        if CFG.FastAttack and enabled and hitTarget and hitTarget.Parent and os.clock() < hitUntil then
+            local speed = CFG.FastAttackSpeed
+            carry = carry + (speed <= 200 and speed / 200 or 1 + (speed - 200) / 50)
+            local times = math.floor(carry)
+            carry = carry - times
+            local ok, err = pcall(function()
+                equip()
+                if times > 0 then fastHit(times) end
+            end)
+            if ok then
+                failures = 0
+            else
+                failures = failures + 1
+                if failures == 1 then notify("Fast attack error: " .. tostring(err)) end
+                if failures >= 20 then CFG.FastAttack = false notify("Fast attack off: " .. tostring(err)) end
+                task.wait(0.2)
+            end
+        end
+    end
+end)
+
+---------------------------------------------------------------- CONTROLS
+local function setEnabled(on)
+    enabled = on
+    toggle.BackgroundColor3 = on and ACCENT or Color3.fromRGB(90, 90, 95)
+    knob.Position = on and O(24, 2) or O(2, 2)
+    if on then nextScan, lastSeen = 0, os.clock() else stopFarm() end
+end
+
+toggle.Activated:Connect(function()
+    if enabled then setEnabled(false) log("Stopped") return end
+    team = currentTeam()
+    if not team then log("No team yet, wait or pick one") notify("No team: " .. tostring(LP.Team)) return end
+    local ok, err = pcall(loadData)
+    if not ok then log("Load failed:", err) notify("Load failed: " .. tostring(err)) return end
+    cachedQuest = nil
+    setEnabled(true)
+end)
+
+local minimized, big = false, false
+minBtn.Activated:Connect(function()
+    minimized = not minimized
+    win.Size = minimized and UDim2.fromOffset(win.Size.X.Offset, 36) or (big and BIG or NORMAL)
+end)
+maxBtn.Activated:Connect(function()
+    big, minimized = not big, false
+    win.Size = big and BIG or NORMAL
+end)
+
+local dragStart, winStart
+bar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragStart, winStart = input.Position, win.Position
+        local changed
+        changed = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragStart = nil
+                changed:Disconnect()
+            end
+        end)
+    end
+end)
+conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
+    if dragStart and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local d = input.Position - dragStart
+        win.Position = U(winStart.X.Scale, winStart.X.Offset + d.X, winStart.Y.Scale, winStart.Y.Offset + d.Y)
+    end
+end)
+
+---------------------------------------------------------------- STATS
+-- Stat ids, "AddPoint" and Data.Points are from memory: verify on your build.
+do
+    local STATS = {
+        { id = "Melee", text = "Cận chiến" },
+        { id = "Defense", text = "Phòng thủ" },
+        { id = "Sword", text = "Kiếm" },
+        { id = "Gun", text = "Súng" },
+        { id = "Demon Fruit", text = "Trái Blox" },
+    }
+    local selected = {}
+
+    local statTab = round(make("TextButton", win, O(8, 84), O(120, 32), { Text = "    Stats", AutoButtonColor = false }))
+    local mainHit = make("TextButton", tab, O(0, 0), U(1, 0, 1, 0), { BackgroundTransparency = 1 })
+    local statPage = make("Frame", win, O(140, 42), U(1, -148, 1, -50), { BackgroundTransparency = 1, Visible = false })
+    make("TextLabel", statPage, O(0, 0), U(1, 0, 0, 30), { Text = "Stats", TextSize = 18, Font = Enum.Font.GothamBold, BackgroundTransparency = 1 })
+
+    local perTick = 1 -- points added to each chosen stat every second
+    make("TextLabel", statPage, O(12, 24), U(1, -90, 0, 24), { Text = "Số điểm mỗi giây", BackgroundTransparency = 1 })
+    local box = round(make("TextBox", statPage, U(1, -70, 0, 24), O(70, 24), {
+        Text = "1", ClearTextOnFocus = false, TextColor3 = Color3.new(1, 1, 1), TextSize = 14, Font = Enum.Font.GothamMedium }))
+    box.FocusLost:Connect(function()
+        local value = tonumber(box.Text)
+        if value and value >= 1 and value <= 1000 then perTick = math.floor(value) end
+        box.Text = tostring(perTick)
+    end)
+
+    for index, stat in ipairs(STATS) do
+        local row = round(make("Frame", statPage, O(0, 52 + (index - 1) * 29), U(1, 0, 0, 26)))
+        make("TextLabel", row, O(12, 0), U(1, -70, 1, 0), { Text = stat.text, BackgroundTransparency = 1 })
+        local switch = round(make("TextButton", row, U(1, -52, 0.5, -10), O(40, 20),
+            { BackgroundColor3 = Color3.fromRGB(90, 90, 95), AutoButtonColor = false }), 10)
+        local dot = round(make("Frame", switch, O(2, 2), O(16, 16), { BackgroundColor3 = Color3.new(1, 1, 1) }), 8)
+        switch.Activated:Connect(function()
+            selected[stat.id] = not selected[stat.id] or nil
+            switch.BackgroundColor3 = selected[stat.id] and ACCENT or Color3.fromRGB(90, 90, 95)
+            dot.Position = selected[stat.id] and O(22, 2) or O(2, 2)
+        end)
+    end
+
+    local function openStats(on)
+        statPage.Visible, page.Visible = on, not on
+    end
+    statTab.Activated:Connect(function() openStats(true) end)
+    mainHit.Activated:Connect(function() openStats(false) end)
+
+    local warned, turn = false, 0
+    task.spawn(function()
+        while alive do
+            task.wait(1)
+            local data = LP:FindFirstChild("Data")
+            local points = data and data:FindFirstChild("Points")
+            local chosen = {}
+            for _, stat in ipairs(STATS) do
+                if selected[stat.id] then chosen[#chosen + 1] = stat.id end
+            end
+            if commF and #chosen > 0 then
+                if not points then
+                    if not warned then warned = true notify("Stats: Data.Points not found") end
+                elseif points.Value > 0 then
+                    local before = points.Value
+                    -- a few points per second; rotate the start so a lone point is shared fairly
+                    local left = before
+                    turn = turn + 1
+                    for i = 0, #chosen - 1 do
+                        local id = chosen[(turn + i) % #chosen + 1]
+                        local amount = math.min(perTick, left)
+                        if amount > 0 then
+                            invoke("AddPoint", id, amount)
+                            left = left - amount
+                        end
+                    end
+                    task.wait(1)
+                    if points.Value >= before and not warned then
+                        warned = true
+                        notify("Stats: server did not add points")
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function unload()
+    alive = false
+    setEnabled(false)
+    for _, c in ipairs(conns) do c:Disconnect() end
+    gui:Destroy()
+    env.BF_Unload = nil
+end
+env.BF_Unload = unload
+closeBtn.Activated:Connect(unload)
+
+task.spawn(function()
+    local ok, result = pcall(ensureTeam)
+    if ok and result then log("Team:", result) else log("Team not set:", result) end
+    local failures = 0
+    while alive do
+        if enabled then
+            local fine, err = pcall(farmTick)
+            if fine then
+                failures = 0
+            else
+                failures = failures + 1
+                log("Error:", err)
+                if failures == 1 then notify("Error: " .. tostring(err)) end
+                if failures >= 5 then setEnabled(false) notify("Stopped: " .. tostring(err)) end
+                task.wait(1)
+            end
+        end
+        task.wait(0.05)
+    end
+end)
+end
+
+local ok, err = pcall(main)
+if not ok then notify("Error: " .. tostring(err)) warn(err) end
